@@ -8,10 +8,17 @@
     uvicorn api:app --host 127.0.0.1 --port 8000
 """
 
+import os
+
 # ======================== 采集强度 ========================
-WORKERS = 8                 # 详情抓取的并发线程数；太少跑得慢，太多容易被站点限流
-REQUESTS_PER_SEC = 12       # 全局请求速率上限（所有线程合计，含翻页与详情）
+# 三个数都能用环境变量临时改，不用动代码：
+#   CRAWL_WORKERS       详情抓取的并发线程数（默认 8）
+#   CRAWL_RPS           全局每秒请求上限（默认 12）
+#   CRAWL_LIST_WORKERS  列表阶段每个站点一个线程，同时最多跑几个（默认 8）
+WORKERS = int(os.environ.get("CRAWL_WORKERS", "8"))
+REQUESTS_PER_SEC = float(os.environ.get("CRAWL_RPS", "12"))
 MIN_INTERVAL = 1.0 / REQUESTS_PER_SEC
+LIST_WORKERS = int(os.environ.get("CRAWL_LIST_WORKERS", "8"))
 
 # ======================== 网络超时 ========================
 # requests 的 timeout 用 (连接超时, 读取超时) 两段，比单个数字更能定位问题：
@@ -37,6 +44,13 @@ MIN_CONTENT_LEN = 100      # 详情正文短于这个长度，认为没抓到内
 # ======================== 网址表上传 ========================
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024    # 网址表没必要超过 10MB
 
+# ======================== 上传目录清理 ========================
+# 每上传一次网址表就在 uploads/ 存一份，不清理会越攒越多。
+#   UPLOAD_KEEP         保留最近几份（默认 5，可用环境变量改）
+#   UPLOAD_KEEP_MINUTES  刚上传不久的文件一律不删，防止还没点开始采集就被清走
+UPLOAD_KEEP = int(os.environ.get("UPLOAD_KEEP", "5"))
+UPLOAD_KEEP_MINUTES = int(os.environ.get("UPLOAD_KEEP_MINUTES", "30"))
+
 # 上传时要顺带探测每个网址是列表页还是详情页，这里限制探测本身的开销
 PROBE_WORKERS = 8
 PROBE_CONNECT_TIMEOUT = 3
@@ -55,5 +69,5 @@ HEADERS = {
 }
 
 # ======================== 服务 ========================
-PAGE_SIZE_DEFAULT = 10      # 页面每次拉多少条
+PAGE_SIZE_DEFAULT = 20      # 页面每次拉多少条
 PAGE_SIZE_MAX = 50          # 上限，防止一次把整表传给浏览器

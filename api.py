@@ -10,10 +10,12 @@
 - 只把 app.py 的看板部分换成 JSON 接口 + static/index.html，页面自己渲染，手机端能控样式。
 """
 
+import os
 import re
 import subprocess
 import sys
 import threading
+import time
 from collections import deque
 from datetime import datetime
 from pathlib import Path
@@ -25,7 +27,8 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from config import MAX_UPLOAD_BYTES, PAGE_SIZE_DEFAULT, PAGE_SIZE_MAX
+from config import (MAX_UPLOAD_BYTES, PAGE_SIZE_DEFAULT, PAGE_SIZE_MAX, UPLOAD_KEEP,
+                    UPLOAD_KEEP_MINUTES)
 from list_spider import probe_urls
 from url_source import read_urls
 
@@ -34,6 +37,39 @@ EXCEL_PATH = BASE_DIR / "公告筛选结果.xlsx"
 STATIC_DIR = BASE_DIR / "static"
 UPLOAD_DIR = BASE_DIR / "uploads"
 UPLOAD_DIR.mkdir(exist_ok=True)
+
+
+def prune_uploads(keep_names=()):
+    """
+    只留最近 UPLOAD_KEEP 份上传的网址表，其余删掉。
+
+    两类文件绝对不删：
+      1. keep_names 里的（正在采集的那份，子进程还在读）；
+      2. UPLOAD_KEEP_MINUTES 分钟内刚生成的（刚上传、还没点开始采集）。
+    只认 urls_* 且后缀是 xlsx/xls 的，别的文件一概不碰。
+    清理失败不影响上传本身，所以整段包在 try 里。
+    """
+    keep = {str(name) for name in keep_names if name}
+    cutoff = time.time() - UPLOAD_KEEP_MINUTES * 60
+
+    try:
+        files = [
+            path for path in UPLOAD_DIR.glob("urls_*")
+            if path.is_file() and path.suffix.lower() in (".xlsx", ".xls")
+        ]
+        files.sort(key=lambda path: path.stat().st_mtime, reverse=True)
+
+        for path in files[UPLOAD_KEEP:]:
+            if path.name in keep:
+                continue
+            try:
+                if path.stat().st_mtime >= cutoff:
+                    continue
+                path.unlink()
+            except Exception:
+                pass
+    except Exception:
+        pass
 
 # 上传大小上限来自 config.py（默认 10MB），网址表没必要更大
 
@@ -67,6 +103,45 @@ COL_KW_TITLE = "标题命中关键词"
 COL_KW_CONTENT = "正文命中关键词"
 
 
+# ======================== 截止时间解析 ========================
+# 公告里的截止时间写法很杂：2026-11-10 09:00 / 2026年11月10日 9时30分 / 2026/11/10 9:30
+# 统一解析成一个 datetime，解析不出来返回 None，页面上就按「未提取到」处理。
+_RE_DATE = re.compile(r"([0-9]{4})\s*[-/.年]\s*([0-9]{1,2})\s*[-/.月]\s*([0-9]{1,2})\s*日?")
+_RE_TIME = re.compile(r"([0-9]{1,2})\s*[：:时点]\s*([0-9]{1,2})\s*分?\s*([0-9]{1,2})?\s*秒?")
+
+
+def parse_deadline(value) -> datetime | None:
+    """把「投标/响应文件截止时间」这一列的文本解析成 datetime。"""
+    text = str(value or "").strip()
+    if not text:
+        return None
+
+    m_date = _RE_DATE.search(text)
+    if not m_date:
+        return None
+
+    try:
+        day = datetime(int(m_date.group(1)), int(m_date.group(2)), int(m_date.group(3)))
+    except ValueError:   # 2026年2月30日 这类脏数据
+        return None
+
+    hour = minute = 0
+    m_time = _RE_TIME.search(text[m_date.end():m_date.end() + 20])
+    if m_time:
+        h, mi = int(m_time.group(1)), int(m_time.group(2))
+        if 0 <= h <= 23 and 0 <= mi <= 59:
+            hour, minute = h, mi
+
+    return day.replace(hour=hour, minute=minute)
+
+
+def days_left(dt) -> int | None:
+    """距离截止日期还有几天；今天截止为 0，已过为负数。"""
+    if dt is None or pd.isna(dt):
+        return None
+    return (dt.date() - datetime.now().date()).days
+
+
 def load_df() -> pd.DataFrame:
     """读取 Excel，按修改时间缓存，避免每次请求都解析文件。"""
     if not EXCEL_PATH.exists():
@@ -79,6 +154,11 @@ def load_df() -> pd.DataFrame:
 
         df = pd.read_excel(EXCEL_PATH, dtype=str).fillna("")
         df["_date"] = pd.to_datetime(df.get(COL_DATE, ""), errors="coerce")
+        # 截止时间解析成真正的日期，后面「未截止 / 7天内」筛选和排序都以它为准
+        df["_deadline"] = pd.to_datetime(
+            df[COL_DEADLINE].map(parse_deadline) if COL_DEADLINE in df.columns else None,
+            errors="coerce",
+        )
         df = df.sort_values("_date", ascending=False, na_position="last")
 
         _df_cache["mtime"] = mtime
@@ -91,6 +171,8 @@ def split_keywords(value: str) -> list[str]:
 
 
 def row_to_item(row) -> dict:
+    dl = row.get("_deadline")
+    dl_dt = dl if not pd.isna(dl) else None
     return {
         "title": row.get(COL_TITLE, ""),
         "date": row.get(COL_DATE, ""),
@@ -101,6 +183,9 @@ def row_to_item(row) -> dict:
         "no": row.get(COL_NO, ""),
         "budget": row.get(COL_BUDGET, ""),
         "deadline": row.get(COL_DEADLINE, ""),
+        # 截止日期给标准化后的 YYYY-MM-DD，原文写法留在 deadline 里
+        "deadline_date": dl_dt.strftime("%Y-%m-%d") if dl_dt else "",
+        "days_left": days_left(dl_dt),
         "scope": row.get(COL_SCOPE, ""),
         "url": row.get(COL_URL, ""),
         "title_kw": split_keywords(row.get(COL_KW_TITLE, "")),
@@ -171,6 +256,8 @@ def announcements(
     kws: str = Query("", description="兼容旧参数：标题或正文命中任意一个即可"),
     kws_title: str = Query("", description="标题关键词，逗号分隔，命中任意一个即可"),
     kws_content: str = Query("", description="正文关键词，逗号分隔，命中任意一个即可"),
+    date_from: str = Query("", description="公告发布日期起（含），格式 YYYY-MM-DD"),
+    date_to: str = Query("", description="公告发布日期止（含），格式 YYYY-MM-DD"),
     page: int = Query(1, ge=1),
     size: int = Query(PAGE_SIZE_DEFAULT, ge=1, le=PAGE_SIZE_MAX),
 ):
@@ -223,6 +310,31 @@ def announcements(
     if legacy_words:
         filtered = filtered[any_word_hit([COL_KW_TITLE, COL_KW_CONTENT], legacy_words)]
 
+    # ===== 按公告发布日期筛选（时间段，起止都包含当天）=====
+    # 只有日期没有时间的，按当天 00:00 算；解析不出来的行不参与区间筛选
+    def to_ts(value: str, name: str) -> pd.Timestamp | None:
+        if not value.strip():
+            return None
+        try:
+            return pd.Timestamp(datetime.strptime(value.strip(), "%Y-%m-%d"))
+        except ValueError:
+            raise HTTPException(status_code=400, detail=f"{name}格式应为 YYYY-MM-DD，收到：{value}")
+
+    ts_from = to_ts(date_from, "起始日期")
+    ts_to = to_ts(date_to, "截止日期")
+    if ts_from and ts_to and ts_from > ts_to:
+        raise HTTPException(status_code=400, detail="起始日期不能晚于截止日期")
+
+    if ts_from or ts_to:
+        dates = pd.to_datetime(filtered["_date"], errors="coerce") if "_date" in filtered.columns else pd.Series(pd.NaT, index=filtered.index)
+        mask = dates.notna()
+        if ts_from:
+            mask &= dates >= ts_from
+        if ts_to:
+            # 截止日当天也算在内：<= 截止日 23:59:59
+            mask &= dates < (ts_to + pd.Timedelta(days=1))
+        filtered = filtered[mask]
+
     total_filtered = int(len(filtered))
     pages = (total_filtered + size - 1) // size
     start = (page - 1) * size
@@ -250,16 +362,26 @@ _crawl = {
     "started_at": "",
     "finished_at": "",
     "error": "",
-    "source": "list",     # list = 翻列表页；excel = 读上传的网址表
+    "sources": "list",     # list = 翻列表页；excel = 读上传的网址表
     "file": "",
+    "date_from": "",       # 只采集这段时间内发布的公告，空 = 不限
+    "date_to": "",
+    "stopping": False,     # 点了停止、正在收尾
+    "stopped": False,      # 本次是被手动停掉的，不是正常跑完
 }
 _log = deque(maxlen=200)
 _crawl_lock = threading.Lock()
+_crawl_proc = {"proc": None}
+
+# 停止用的标记文件：api.py 建它，main.py 每条处理前看一眼，有就收尾
+STOP_FILE = BASE_DIR / ".crawl_stop"
 
 _RE_TOTAL = re.compile(r"共获取到\s*(\d+)\s*条公告")
 _RE_TOTAL_EXCEL = re.compile(r"从 Excel 读取到\s*(\d+)\s*个网址")
 # 网址表里如果是列表页，main.py 会先展开成详情链接，总数以这个为准
 _RE_TOTAL_LIST = re.compile(r"展开后得到\s*(\d+)\s*条公告")
+# 按发布时间过滤后的实际条数，进度条应以它为准
+_RE_TOTAL_RANGE = re.compile(r"剩\s*(\d+)\s*条")
 _RE_PROGRESS = re.compile(r"\[(\d+)/(\d+)\]")
 
 
@@ -274,7 +396,8 @@ def _watch_crawl(proc: subprocess.Popen):
             _log.append(line)
             _crawl["last_line"] = line
 
-            m = _RE_TOTAL.search(line) or _RE_TOTAL_EXCEL.search(line) or _RE_TOTAL_LIST.search(line)
+            m = (_RE_TOTAL.search(line) or _RE_TOTAL_EXCEL.search(line)
+                 or _RE_TOTAL_LIST.search(line) or _RE_TOTAL_RANGE.search(line))
             if m:
                 _crawl["total"] = int(m.group(1))
 
@@ -300,6 +423,16 @@ def _watch_crawl(proc: subprocess.Popen):
         _crawl["error"] = f"监控线程异常：{exc}"
     finally:
         _crawl["running"] = False
+        _crawl_proc["proc"] = None
+        if _crawl["stopping"]:
+            _crawl["stopped"] = True
+            _crawl["last_line"] = "已停止，已采到的结果已导出"
+        _crawl["stopping"] = False
+        try:
+            if STOP_FILE.exists():
+                STOP_FILE.unlink()          # 收尾了就把标记清掉，别影响下一轮
+        except Exception:
+            pass
         _crawl["finished_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         with _df_lock:
             _df_cache["mtime"] = None   # 强制下次请求重新读 Excel
@@ -307,8 +440,8 @@ def _watch_crawl(proc: subprocess.Popen):
 
 
 @app.post("/api/crawl")
-def start_crawl(source: str = "", file: str = ""):
-    """只支持从已导入的网址表采集，不再默认去翻列表页。"""
+def start_crawl(source: str = "", file: str = "", date_from: str = "", date_to: str = ""):
+    """只支持从已导入的网址表采集；date_from/date_to 限制只采集这段时间内发布的公告。"""
     with _crawl_lock:
         if _crawl["running"]:
             return {"ok": False, "message": "正在刷新中，请等待本次完成"}
@@ -325,7 +458,27 @@ def start_crawl(source: str = "", file: str = ""):
         if not target.exists():
             raise HTTPException(status_code=404, detail="找不到上传的网址表，请重新上传")
 
+        # 时间范围先校验，脏参数不要带到子进程里
+        def check_day(value: str, name: str) -> str:
+            value = value.strip()
+            if not value:
+                return ""
+            try:
+                datetime.strptime(value, "%Y-%m-%d")
+            except ValueError:
+                raise HTTPException(status_code=400, detail=f"{name}格式应为 YYYY-MM-DD，收到：{value}")
+            return value
+
+        day_from = check_day(date_from, "起始日期")
+        day_to = check_day(date_to, "截止日期")
+        if day_from and day_to and day_from > day_to:
+            raise HTTPException(status_code=400, detail="起始日期不能晚于截止日期")
+
         cmd = [sys.executable, "-u", "main.py", str(target)]
+        if day_from:
+            cmd += ["--date-from", day_from]
+        if day_to:
+            cmd += ["--date-to", day_to]
 
         _crawl.update({
             "running": True,
@@ -337,10 +490,21 @@ def start_crawl(source: str = "", file: str = ""):
             "started_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "finished_at": "",
             "error": "",
-            "source": source,
+            "sources": source,
             "file": file,
+            "date_from": day_from,
+            "date_to": day_to,
+            "stopping": False,
+            "stopped": False,
         })
         _log.clear()
+
+    # 上一轮如果残留了停止标记，先清掉，否则刚启动就会被当成立即停止
+    try:
+        if STOP_FILE.exists():
+            STOP_FILE.unlink()
+    except Exception:
+        pass
 
     try:
         proc = subprocess.Popen(
@@ -350,14 +514,56 @@ def start_crawl(source: str = "", file: str = ""):
             stderr=subprocess.STDOUT,
             text=True,
             bufsize=1,
+            env={**os.environ, "CRAWL_STOP_FILE": str(STOP_FILE)},
         )
     except Exception as exc:
         _crawl["running"] = False
         _crawl["error"] = f"启动失败：{exc}"
         raise HTTPException(status_code=500, detail=str(exc))
 
+    _crawl_proc["proc"] = proc
     threading.Thread(target=_watch_crawl, args=(proc,), daemon=True).start()
-    return {"ok": True, "message": "已开始刷新"}
+    if day_from or day_to:
+        scope = f"{day_from or '不限'} ~ {day_to or '不限'}"
+        return {"ok": True, "message": f"已开始采集（发布范围 {scope}）"}
+    return {"ok": True, "message": "已开始采集（不限发布时间）"}
+
+
+def _force_stop():
+    """停止请求发出后兜 90 秒：主进程迟迟不退（卡在某个请求里）就强制结束。"""
+    for _ in range(90):
+        time.sleep(1)
+        if not _crawl["running"]:
+            return
+    proc = _crawl_proc.get("proc")
+    if proc and proc.poll() is None:
+        proc.terminate()
+        _log.append("停止请求 90 秒未生效，已强制结束采集进程")
+
+
+@app.post("/api/crawl/stop")
+def stop_crawl():
+    """
+    停止本次采集。
+
+    不是直接杀进程：写一个标记文件，main.py 每处理一条前看一眼，
+    看到就跳过剩下的、直接走导出——所以点停止不会把已经采到的结果弄丢。
+    """
+    with _crawl_lock:
+        if not _crawl["running"]:
+            return {"ok": False, "message": "当前没有在采集"}
+        if _crawl["stopping"]:
+            return {"ok": True, "message": "正在停止，请稍候"}
+        _crawl["stopping"] = True
+        _crawl["last_line"] = "正在停止…（已采到的结果仍会导出）"
+        try:
+            STOP_FILE.write_text("stop", encoding="utf-8")
+        except Exception as exc:
+            _crawl["stopping"] = False
+            return {"ok": False, "message": f"写停止标记失败：{exc}"}
+
+    threading.Thread(target=_force_stop, daemon=True).start()
+    return {"ok": True, "message": "已请求停止，正在收尾"}
 
 
 @app.get("/api/crawl/status")
@@ -397,6 +603,9 @@ async def upload_urls(file: UploadFile = File(...)):
     # 光数网址条数会误导：表里可能只有 1 条列表页地址，底下是上百条公告。
     # 这里对每个网址抓一次首页，判出「列表页」还是「详情页」，列表页报本页条数。
     probes = await run_in_threadpool(probe_urls, urls)
+
+    # 存好这一份之后，顺手把更早的旧表清掉（保留最近几份 + 正在采集的那份）
+    prune_uploads(keep_names={safe_name, _crawl.get("file", "")})
 
     details = [p for p in probes if p["type"] == "detail"]
     lists = [p for p in probes if p["type"] == "list"]

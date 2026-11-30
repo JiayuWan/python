@@ -26,6 +26,8 @@ import re
 import sys
 import time
 from datetime import datetime
+
+from date_utils import in_period, page_is_older
 from urllib.parse import urljoin, urlparse, urlsplit
 
 import requests
@@ -261,7 +263,8 @@ def fetch_html(url, session=None, retries=RETRY_TIMES, log=print):
     raise last_exc   # 理论上到不了这里，留着兜底
 
 
-def crawl_one_source(url, max_pages=None, session=None, log=print):
+def crawl_one_source(url, max_pages=None, session=None, log=print,
+                     date_from=None, date_to=None):
     """
     处理一个网址：
     - 是列表页 → 展开成公告列表（一直翻到没有下一页为止）；
@@ -269,6 +272,7 @@ def crawl_one_source(url, max_pages=None, session=None, log=print):
     每条都是 {"title", "publish_date", "detail_url"}，和原来 list_spider 的形状一致。
 
     max_pages=None 表示不限页数；想临时限制可以传整数。
+    date_from / date_to：只收这个时间段的公告，整页都过期就停止翻页。
     """
     found = []
     page_url = url
@@ -296,12 +300,20 @@ def crawl_one_source(url, max_pages=None, session=None, log=print):
             break
 
         for item in items:
+            # 范围外的公告不进来，后面就不用为它发详情请求
+            if not in_period(item["publish_date"], date_from, date_to):
+                continue
             if item["url"] not in {x["detail_url"] for x in found}:
                 found.append({
                     "title": item["title"],
                     "publish_date": item["publish_date"],
                     "detail_url": item["url"],
                 })
+
+        # 列表按时间倒序：整页都早于起始日期，再往后只会更早，直接停
+        if page_is_older(items, date_from):
+            log(f"  第 {page_no} 页公告都早于 {date_from}，停止翻页（已收 {len(found)} 条）")
+            break
 
         # 优先用「下一页」链接，没有就看数字页码
         nxt = find_next_page(soup, page_url) or find_numbered_next(
@@ -399,7 +411,8 @@ def probe_urls(urls, max_workers=PROBE_WORKERS, budget=PROBE_BUDGET_SECONDS):
     return [results[url] for url in urls]
 
 
-def get_announcement_list(urls, max_pages=None, session=None, log=print):
+def get_announcement_list(urls, max_pages=None, session=None, log=print,
+                          date_from=None, date_to=None):
     """
     入口函数，名字和参数形状延续原来的 list_spider：
     给一批网址，返回公告列表 [{title, publish_date, detail_url}]。
@@ -414,7 +427,8 @@ def get_announcement_list(urls, max_pages=None, session=None, log=print):
 
     for url in urls:
         log(f"检查网址：{url}")
-        for item in crawl_one_source(url, max_pages=max_pages, session=session, log=log):
+        for item in crawl_one_source(url, max_pages=max_pages, session=session, log=log,
+                                     date_from=date_from, date_to=date_to):
             if item["detail_url"] in seen:
                 continue
             seen.add(item["detail_url"])

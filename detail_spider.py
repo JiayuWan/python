@@ -262,14 +262,13 @@ def clean_method(value):
     return re.sub(r"\s+", "", value)
 
 
-def get_announcement_detail(detail_url, session=None):
+def parse_announcement(soup, detail_url):
     """
-    根据公告详情页URL，提取统一格式的公告信息。
+    从已经解析好的页面里抽字段。
 
-    session：可传入 requests.Session() 以复用 TCP 连接、加速批量抓取。
-             不传则退化为普通的 requests.get()。
+    单独抽出来，是为了让「正文来自 JSON 接口」的站点（比如政采云那套 luban 站）
+    也能用同一套正则和表格解析，不用再自己造一份，字段口径才一致。
     """
-
     # 1. 初始化统一的数据结构
     announcement = {
         "title": "",
@@ -287,24 +286,6 @@ def get_announcement_detail(detail_url, session=None):
         "content": "",
         "detail_url": detail_url
     }
-
-    # 2. 请求详情页
-    # UA 只用 "Mozilla/5.0" 会被不少政府站点直接 403，
-    # 完整浏览器请求头在 config.py 里，跨站也能拿到页面
-    headers = HEADERS
-
-    _get = session.get if session else requests.get
-    response = _get(
-        detail_url,
-        headers=headers,
-        timeout=REQUEST_TIMEOUT
-    )
-
-    response.raise_for_status()
-    response.encoding = response.apparent_encoding
-
-    # 3. 解析HTML
-    soup = BeautifulSoup(response.text, "lxml")
 
     # 4. 提取公告标题
     title = pick_title(soup)
@@ -569,3 +550,25 @@ def get_announcement_detail(detail_url, session=None):
 
     return announcement
 
+
+def get_announcement_detail(detail_url, session=None):
+    """
+    根据公告详情页URL，提取统一格式的公告信息。
+
+    session：可传入 requests.Session() 以复用 TCP 连接、加速批量抓取。
+             不传则退化为普通的 requests.get()。
+    """
+    headers = HEADERS
+
+    _get = session.get if session else requests.get
+    response = _get(
+        detail_url,
+        headers=headers,
+        timeout=REQUEST_TIMEOUT
+    )
+
+    response.raise_for_status()
+    response.encoding = response.apparent_encoding
+
+    soup = BeautifulSoup(response.text, "lxml")
+    return parse_announcement(soup, detail_url)

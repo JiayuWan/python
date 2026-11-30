@@ -19,6 +19,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#f5f5f5;
 .crawl-box button:disabled{background:#a0c4e0;cursor:not-allowed}
 .crawl-box button.export{background:#059669}
 .crawl-box button.import{background:#475569}
+.crawl-box button.stop{background:#b45309}
 .crawl-box button.import:disabled{background:#a8b0ba}
 .progress{flex:1;min-width:150px;display:none}
 .progress .bar{height:4px;background:#e5e7eb;border-radius:2px;overflow:hidden}
@@ -27,9 +28,37 @@ body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#f5f5f5;
 .filters{padding:8px 16px;display:flex;gap:6px;background:#fff;border-bottom:1px solid #eee;flex-wrap:wrap}
 .filters input,.filters select{flex:1 1 120px;padding:7px 10px;border:1px solid #ddd;border-radius:6px;font-size:13px}
 .filters #q{flex:1 1 100%}
+/* 发布时间按钮：选中区间后变蓝，并带一个小圆点 */
+.filters .datebtn{flex:1 1 100%;justify-content:space-between;display:flex;align-items:center;gap:5px;padding:7px 12px;border:1px solid #ddd;border-radius:6px;background:#fff;font-size:13px;color:#333;cursor:pointer;max-width:100%}
+.filters .datebtn.active{border-color:#1a6fb5;background:#eff6ff;color:#1a6fb5;font-weight:500}
+.filters .datebtn .dot{width:6px;height:6px;border-radius:3px;background:#1a6fb5;display:none}
+.filters .datebtn.active .dot{display:inline-block}
 .card{margin:8px 16px;padding:12px;background:#fff;border-radius:10px;box-shadow:0 1px 3px rgba(0,0,0,.05);cursor:pointer}
 .card .title{font-weight:500;font-size:15px;line-height:1.4;margin-bottom:6px}
 .card .meta{font-size:12px;color:#888;display:flex;gap:10px;flex-wrap:wrap}
+.card .dl{margin-top:6px;font-size:12px;color:#64748b;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.dl-badge{padding:1px 7px;border-radius:9px;font-size:11px;white-space:nowrap}
+.dl-badge.urgent{background:#fee2e2;color:#b91c1c}
+.dl-badge.soon{background:#fef3c7;color:#92400e}
+.dl-badge.normal{background:#eef2f7;color:#475569}
+.dl-badge.over{background:#f1f5f9;color:#94a3b8}
+/* 发布时间选择面板 */
+.sheet-bg{display:none;position:fixed;inset:0;background:rgba(0,0,0,.4);z-index:25;justify-content:center;align-items:flex-end}
+.sheet-bg.show{display:flex}
+.sheet{background:#fff;border-radius:16px 16px 0 0;width:100%;max-width:560px;padding:18px 16px 26px}
+.sheet h3{font-size:16px;margin-bottom:14px}
+.sheet .grp{margin-bottom:14px}
+.sheet .gk{font-size:12px;color:#888;display:block;margin-bottom:8px}
+.sheet .chips{display:flex;gap:8px;flex-wrap:wrap}
+.sheet .chip{padding:8px 14px;border:1px solid #ddd;border-radius:18px;background:#fafafa;font-size:13px;color:#333;cursor:pointer}
+.sheet .chip.on{border-color:#1a6fb5;background:#eff6ff;color:#1a6fb5;font-weight:500}
+.sheet .done{width:100%;margin-top:4px;padding:11px;background:#1a6fb5;color:#fff;border:none;border-radius:10px;font-size:15px;cursor:pointer}
+.sheet .daterow{display:flex;gap:10px}
+.sheet .daterow label{flex:1;font-size:12px;color:#888}
+.sheet .daterow input{display:block;width:100%;margin-top:6px;padding:9px 10px;border:1px solid #ddd;border-radius:8px;font-size:14px;color:#333;background:#fff}
+.sheet .actions{display:flex;gap:10px;margin-top:6px}
+.sheet .actions .ghost{flex:0 0 96px;padding:11px;border:1px solid #ddd;border-radius:10px;background:#fff;color:#555;font-size:15px;cursor:pointer}
+.sheet .actions .done{flex:1;margin-top:0}
 .tag{padding:2px 8px;border-radius:10px;font-size:11px;white-space:nowrap}
 .tag-kw{background:#fef3c7;color:#92400e}
 .tag-cn{background:#fde2e4;color:#9f1239}
@@ -64,7 +93,8 @@ body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#f5f5f5;
 </div>
 
 <div class="crawl-box">
-  <button id="btnCrawl" onclick="startCrawl()">开始采集</button>
+  <button id="btnCrawl" onclick="openCrawlRange()">开始采集</button>
+  <button class="stop" id="btnStop" onclick="stopCrawl()" style="display:none">停止采集</button>
   <button class="export" onclick="window.open('/api/export')">导出 Excel</button>
   <!-- 新增：导入网址表 -->
   <button class="import" id="btnImport" onclick="document.getElementById('fileInput').click()">导入网址表</button>
@@ -84,6 +114,56 @@ body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#f5f5f5;
   <input type="text" id="q" placeholder="搜索标题/项目/采购人" oninput="onSearchInput()">
   <select id="kwTitle" onchange="page=1;loadList()"><option value="">标题关键词</option></select>
   <select id="kwContent" onchange="page=1;loadList()"><option value="">正文关键词</option></select>
+  <!-- 新增：发布时间按钮，点开可选取公告发布的起止日期 -->
+  <button class="datebtn" id="btnDate" onclick="openDate()"><span style="display:flex;align-items:center;gap:5px"><i class="dot"></i><span id="dateLabel">发布时间</span></span><span style="color:#aaa;font-size:12px">选择起止日期 ›</span></button>
+</div>
+
+<div class="sheet-bg" id="crawlBg" onclick="closeCrawlRange(event)">
+  <div class="sheet" onclick="event.stopPropagation()">
+    <h3>选择采集的发布时间</h3>
+    <div class="grp" style="font-size:12px;color:#888;line-height:1.6;margin-top:-6px">
+      只采集该时间段内发布的公告；范围外的直接跳过，不会去抓详情页。<br>
+      两边都填才是区间；只填起始＝该日之后，只填截止＝该日之前（含当天）。
+    </div>
+    <div class="grp"><span class="gk">快捷选择</span><div class="chips">
+      <button class="chip" onclick="presetCrawl('all')">不限</button>
+      <button class="chip" onclick="presetCrawl('today')">今天</button>
+      <button class="chip" onclick="presetCrawl('3d')">近3天</button>
+      <button class="chip" onclick="presetCrawl('7d')">近7天</button>
+      <button class="chip" onclick="presetCrawl('30d')">近30天</button>
+      <button class="chip" onclick="presetCrawl('month')">本月</button>
+    </div></div>
+    <div class="grp daterow">
+      <label>起始日期<input type="date" id="cFrom"></label>
+      <label>截止日期<input type="date" id="cTo"></label>
+    </div>
+    <div class="actions">
+      <button class="ghost" onclick="closeCrawlRange()">取消</button>
+      <button class="done" onclick="startCrawl()">开始采集</button>
+    </div>
+  </div>
+</div>
+
+<div class="sheet-bg" id="dateBg" onclick="closeDate(event)">
+  <div class="sheet" onclick="event.stopPropagation()">
+    <h3>按发布时间筛选</h3>
+    <div class="grp"><span class="gk">快捷选择</span><div class="chips">
+      <button class="chip" onclick="preset('today')">今天</button>
+      <button class="chip" onclick="preset('3d')">近3天</button>
+      <button class="chip" onclick="preset('7d')">近7天</button>
+      <button class="chip" onclick="preset('30d')">近30天</button>
+      <button class="chip" onclick="preset('month')">本月</button>
+      <button class="chip" onclick="preset('all')">不限</button>
+    </div></div>
+    <div class="grp daterow">
+      <label>起始日期<input type="date" id="dFrom"></label>
+      <label>截止日期<input type="date" id="dTo"></label>
+    </div>
+    <div class="actions">
+      <button class="ghost" onclick="clearDate()">清空</button>
+      <button class="done" onclick="applyDate()">应用</button>
+    </div>
+  </div>
 </div>
 
 <div id="list"></div>
@@ -94,7 +174,9 @@ body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#f5f5f5;
 </div>
 
 <script>
+// dateFrom / dateTo：按公告发布时间筛选，空字符串表示不限；和 page 一样在顶部声明
 let page=1, items=[], polling=null, searchTimer=null;
+let dateFrom="", dateTo="";
 
 // ===== 概览 + 初始化 =====
 // 关键：fetch 遇到 404/500 不会自己报错，必须手动检查 r.ok，
@@ -178,12 +260,14 @@ async function loadList(){
   const q=document.getElementById("q").value;
   const kwTitle=document.getElementById("kwTitle").value;
   const kwContent=document.getElementById("kwContent").value;
-  const d=await fetch(`/api/announcements?q=${encodeURIComponent(q)}&kws_title=${encodeURIComponent(kwTitle)}&kws_content=${encodeURIComponent(kwContent)}&page=${page}&size=20`).then(r=>r.json());
+  const d=await fetch(`/api/announcements?q=${encodeURIComponent(q)}&kws_title=${encodeURIComponent(kwTitle)}&kws_content=${encodeURIComponent(kwContent)}&date_from=${dateFrom}&date_to=${dateTo}&page=${page}&size=20`).then(r=>r.json());
   items=d.items||[];
+
   document.getElementById("list").innerHTML=items.length?items.map((r,i)=>`
     <div class="card" onclick="showDetail(${i})">
       <div class="title">${esc(r.title)}</div>
       <div class="meta"><span>${r.date||"-"}</span><span>${r.purchaser||"采购人未知"}</span></div>
+      ${dlLine(r)}
       <div style="margin-top:5px;display:flex;gap:4px;flex-wrap:wrap">
         ${r.method?`<span class="tag tag-method">${esc(r.method)}</span>`:""}
         ${r.budget?`<span class="tag tag-budget">${esc(r.budget)}</span>`:""}
@@ -191,7 +275,7 @@ async function loadList(){
         ${(r.content_kw||[]).slice(0,3).map(k=>`<span class="tag tag-cn">正文 ${esc(k)}</span>`).join("")}
       </div>
     </div>
-  `).join(""):`<div class="empty">暂无公告</div>`;
+  `).join(""):`<div class="empty">${emptyText()}</div>`;
 
   // 分页
   let pn="";
@@ -199,6 +283,92 @@ async function loadList(){
   pn+=`<span>${d.page||1}/${d.pages||1} 页  (${d.filtered||0}/${d.total||0} 条)</span>`;
   if(page<(d.pages||1))pn+=`<button onclick="page++;loadList()">下页</button>`;
   document.getElementById("pageNav").innerHTML=pn;
+}
+
+// ===== 截止时间：状态 + 卡片上的剩余天数 =====
+function daysWord(r){
+  const d=r.days_left;
+  if(typeof d!=="number") return ["", ""];
+  if(d<0) return ["已截止", "over"];
+  if(d===0) return ["今天截止", "urgent"];
+  if(d<=3) return ["还剩"+d+"天", "urgent"];
+  if(d<=7) return ["还剩"+d+"天", "soon"];
+  return ["还剩"+d+"天", "normal"];
+}
+
+// 卡片上的截止日期行；没解析出截止时间的不显示，避免整页都是「未知」
+function dlLine(r){
+  if(!r.deadline_date) return "";
+  const [text, cls]=daysWord(r);
+  return `<div class="dl"><span>截止 ${esc(r.deadline_date)}</span>`+
+    (text?`<span class="dl-badge ${cls}">${text}</span>`:"")+`</div>`;
+}
+
+function emptyText(){
+  if(dateFrom || dateTo) return "所选发布时间段内没有公告";
+  return "暂无公告";
+}
+
+// ===== 发布时间按钮：选择起止日期（公告发布的时间）=====
+function fmtDate(d){
+  const y=d.getFullYear(), m=String(d.getMonth()+1).padStart(2,"0"), dd=String(d.getDate()).padStart(2,"0");
+  return `${y}-${m}-${dd}`;
+}
+
+// 按钮上直接标出当前选的区间，免得筛完不知道自己在看哪段时间
+function updateDateBtn(){
+  let label="发布时间";
+  if(dateFrom && dateTo) label=`发布 ${dateFrom.slice(5)}~${dateTo.slice(5)}`;
+  else if(dateFrom) label=`发布 ${dateFrom.slice(5)} 起`;
+  else if(dateTo) label=`发布至 ${dateTo.slice(5)}`;
+  const on=!!(dateFrom || dateTo);
+  document.getElementById("btnDate").classList.toggle("active", on);
+  document.getElementById("dateLabel").textContent=label;
+}
+
+function openDate(){
+  document.getElementById("dFrom").value=dateFrom;
+  document.getElementById("dTo").value=dateTo;
+  document.getElementById("dateBg").classList.add("show");
+}
+function closeDate(e){
+  if(!e || e.target===document.getElementById("dateBg")){
+    document.getElementById("dateBg").classList.remove("show");
+  }
+}
+
+// 快捷选项只负责把两个日期框填好，页面上点「应用 / 开始采集」才真正生效
+// prefix：列表筛选用 "d"，采集范围用 "c"
+function fillRange(prefix, kind){
+  const fromEl=document.getElementById(prefix+"From");
+  const toEl=document.getElementById(prefix+"To");
+  if(kind==="all"){ fromEl.value=""; toEl.value=""; return; }
+  const today=new Date();
+  const from=new Date(today), to=new Date(today);
+  if(kind==="3d") from.setDate(today.getDate()-2);
+  if(kind==="7d") from.setDate(today.getDate()-6);
+  if(kind==="30d") from.setDate(today.getDate()-29);
+  if(kind==="month") from.setMonth(today.getMonth(), 1);
+  fromEl.value=fmtDate(from);
+  toEl.value=fmtDate(to);
+}
+function preset(kind){ fillRange("d", kind); }
+function presetCrawl(kind){ fillRange("c", kind); }
+
+function applyDate(){
+  const f=document.getElementById("dFrom").value;
+  const t=document.getElementById("dTo").value;
+  if(f && t && f>t){ alert("起始日期不能晚于截止日期"); return; }
+  dateFrom=f; dateTo=t;
+  page=1;
+  updateDateBtn();
+  closeDate();
+  loadList();
+}
+
+function clearDate(){
+  document.getElementById("dFrom").value="";
+  document.getElementById("dTo").value="";
 }
 
 // ===== 搜索防抖（新增：避免每敲一个字就请求一次） =====
@@ -215,9 +385,8 @@ function showDetail(i){
     <h3>${esc(r.title)}</h3>
     ${row("项目名称",r.project)}${row("采购人/招标人",r.purchaser)}${row("代理机构",r.agency)}
     ${row("采购方式",r.method)}${row("项目编号",r.no)}${row("预算金额",r.budget)}
-    ${row("截止时间",r.deadline)}${row("发布日期",r.date)}${row("项目内容",r.scope)}
-    ${row("标题关键词",(r.title_kw||[]).join("、"))}${row("正文关键词",(r.content_kw||[]).join("、"))}
-    ${url?`<div class="row"><span class="k">原文</span><span class="v"><a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(url)}</a></span></div>`:""}
+    ${row("截止时间",r.deadline)}${row("剩余时间",daysWord(r)[0])}${row("发布日期",r.date)}${row("项目内容",r.scope)}
+    ${row("标题关键词",(r.title_kw||[]).join("、"))}${row("正文关键词",(r.content_kw||[]).join("、"))}    ${url?`<div class="row"><span class="k">原文</span><span class="v"><a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(url)}</a></span></div>`:""}
   `;
   document.getElementById("modalBg").classList.add("show");
 }
@@ -231,22 +400,60 @@ function safeUrl(u){return /^https?:\/\//i.test(u||"")?u:""}
 // pendingFile 存已上传的网址表文件名，为空时不允许开始采集
 let pendingFile="";
 let importedCount=0;   // 记住上次成功导入的条数，用来恢复按钮文字
+let crawlFrom="", crawlTo="";   // 本次采集的发布时间范围，空 = 不限
+
+// 点「开始采集」先弹范围面板：导入完会自动弹一次，之后随时能改
+function openCrawlRange(){
+  if(!pendingFile){
+    alert("请先导入网址表，再点开始采集");
+    return;
+  }
+  // 列表上已经选了发布时间的话，直接带过来当默认值
+  document.getElementById("cFrom").value = dateFrom || crawlFrom;
+  document.getElementById("cTo").value = dateTo || crawlTo;
+  document.getElementById("crawlBg").classList.add("show");
+}
+function closeCrawlRange(e){
+  if(!e || e.target===document.getElementById("crawlBg")){
+    document.getElementById("crawlBg").classList.remove("show");
+  }
+}
 
 async function startCrawl(){
   if(!pendingFile){
     alert("请先导入网址表，再点开始采集");
     return;
   }
+  const f=document.getElementById("cFrom").value;
+  const t=document.getElementById("cTo").value;
+  if(f && t && f>t){ alert("起始日期不能晚于截止日期"); return; }
+  crawlFrom=f; crawlTo=t;
+  closeCrawlRange();
+
   const r=await fetch(
-    "/api/crawl?source=excel&file="+encodeURIComponent(pendingFile),
+    "/api/crawl?source=excel&file="+encodeURIComponent(pendingFile)
+      +"&date_from="+encodeURIComponent(crawlFrom)
+      +"&date_to="+encodeURIComponent(crawlTo),
     {method:"POST"}
   ).then(r=>r.json());
   if(!r.ok){alert(r.message);return}
   document.getElementById("btnCrawl").disabled=true;
   document.getElementById("btnImport").disabled=true;
   document.getElementById("progressBox").style.display="block";
+  document.getElementById("btnStop").style.display="";
+  document.getElementById("btnStop").disabled=false;
+  document.getElementById("btnStop").textContent="停止采集";
   renderLog([]);
-  showNotice("正在采集，进度见上方进度条","info");
+  const scope=(crawlFrom||crawlTo)
+    ? ("发布 "+(crawlFrom||"不限")+" ~ "+(crawlTo||"不限")+"，")
+    : "不限发布时间，";
+  // 后端没重启的话，旧接口不认 date_from/date_to，返回的话术里不会带范围 —— 直接提示
+  const stale=(crawlFrom||crawlTo) && r.message && !r.message.includes("发布范围");
+  showNotice(
+    stale ? "正在采集，但后端似乎没重启，所选时间范围可能没生效，请重启服务后再试"
+          : "正在采集（"+scope+"进度见上方进度条）",
+    stale ? "err" : "info"
+  );
   pollCrawl();
 }
 
@@ -256,6 +463,24 @@ function showNotice(msg, type){
   if(!msg){ el.className="notice"; el.textContent=""; return; }
   el.className="notice show "+(type||"info");
   el.textContent=msg;
+}
+
+// ===== 停止采集：只收尾，不杀进程，已采到的照常导出 =====
+function stopCrawl(){
+  const b=document.getElementById("btnStop");
+  if(!confirm("停止后剩下的公告不再抓，已经采到的结果会照常导出。确定停止？")) return;
+  b.disabled=true;
+  b.textContent="停止中…";
+  fetch("/api/crawl/stop",{method:"POST"})
+    .then(r=>r.json())
+    .then(r=>{
+      if(!r.ok){
+        b.disabled=false;
+        b.textContent="停止采集";
+        showNotice(r.message||"停止失败","err");
+      }
+    })
+    .catch(()=>{ b.disabled=false; b.textContent="停止采集"; });
 }
 
 // ===== 导入网址表（只负责读表，不自动开始采集） =====
@@ -299,8 +524,11 @@ async function importExcel(input){
     }
     if(up.unknown) msg += "；另有 "+up.unknown+" 个打不开，采集时可能会跳过";
 
-    showNotice(msg+"。现在可以点「开始采集」了","ok");
+    showNotice(msg+"。请选择采集的发布时间后开始采集","ok");
     btn.textContent="已导入 "+up.count+" 个";
+
+    // 导入完直接弹范围面板：默认不限，选完点「开始采集」
+    openCrawlRange();
 
     // 列表区那句「先导入网址表」已经过时了，跟着换掉
     const listEl=document.getElementById("list");
@@ -333,19 +561,34 @@ function renderLog(lines){
 function pollCrawl(){
   fetch("/api/crawl/status").then(r=>r.json()).then(s=>{
     document.getElementById("bar").style.width=(s.percent||0)+"%";
+    // 进度文字里常驻显示本次范围，翻页翻得久也能确认筛选还在
+    const scope=(s.date_from||s.date_to)
+      ? ("发布 "+(s.date_from||"不限")+" ~ "+(s.date_to||"不限")+" | ")
+      : "";
     document.getElementById("progressText").textContent=
-      (s.percent||0)+"% | "+(s.last_line||"");
+      (s.percent||0)+"% | "+scope+(s.last_line||"");
     renderLog(s.log);
     if(s.running){setTimeout(pollCrawl,1000)}
     else{
       document.getElementById("btnCrawl").disabled=false;
       document.getElementById("btnImport").disabled=false;
+      const stopBtn=document.getElementById("btnStop");
+      stopBtn.style.display="none";
+      stopBtn.disabled=false;
+      stopBtn.textContent="停止采集";
       document.getElementById("progressBox").style.display="none";
       document.getElementById("bar").style.width="0%";
       showNotice(
-        s.error ? ("采集结束但有报错："+s.error) : "采集完成，结果已更新",
+        s.error ? ("采集结束但有报错："+s.error)
+                 : (s.stopped ? ("已停止采集，已采到的 "+(s.matched||0)+" 条已导出")
+                              : "采集完成，结果已更新"),
         s.error ? "err" : "ok"
       );
+      // 采完把列表切到本次采集的区间：看到的就是这次真正采下来的范围
+      if(crawlFrom || crawlTo){
+        dateFrom=crawlFrom; dateTo=crawlTo;
+        updateDateBtn();
+      }
       loadOverview();
     }
   });
@@ -356,6 +599,7 @@ fetch("/api/crawl/status").then(r=>r.json()).then(s=>{
   if(s.running){
     document.getElementById("btnCrawl").disabled=true;
     document.getElementById("progressBox").style.display="block";
+    document.getElementById("btnStop").style.display="";
     pollCrawl();
   }
 });
